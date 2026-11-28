@@ -5,7 +5,8 @@
 # langsung jalan otomatis. Gratis untuk repo publik.
 #
 # Yang dilakukan workflow ini (di runner GitHub, BUKAN di environment Muse):
-#   1. Install Sui CLI via suiup (jalur resmi Mysten Labs).
+#   1. Install Sui CLI dari prebuilt release resmi Mysten Labs
+#      (suiup install script 404 di run #1, jadi tidak dipakai lagi).
 #   2. Clone naviprotocol/navi-smart-contracts di commit yang diaudit: db60087.
 #   3. Tulis harness oracle_om01_test.move ke oracle/tests/oracle_pro/.
 #   4. Jalankan `sui move test` untuk 3 test F-OM-01 dan upload log-nya.
@@ -28,9 +29,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Install Sui CLI via suiup
+      - name: Install Sui CLI (prebuilt release binary)
         run: |
-          curl -sSfL https://raw.githubusercontent.com/MystenLabs/suiup/main/install.sh | sh
+          # suiup install script 404'd in run #1 — use the official prebuilt
+          # testnet release binary directly (same 1.85.1 used in the local PoC).
+          curl -sSfL -o /tmp/sui.tgz https://github.com/MystenLabs/sui/releases/download/testnet-v1.85.1/sui-testnet-v1.85.1-ubuntu-x86_64.tgz
+          mkdir -p "$HOME/.local/bin" /tmp/sui-extract
+          tar -xzf /tmp/sui.tgz -C /tmp/sui-extract
+          find /tmp/sui-extract -name sui -type f -exec cp {} "$HOME/.local/bin/" \;
+          chmod +x "$HOME/.local/bin/sui"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           sui --version
