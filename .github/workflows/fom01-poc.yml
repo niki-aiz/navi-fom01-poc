@@ -154,7 +154,7 @@ jobs:
           : > fom01-poc-output.log
           for t in test_amplitude_asymmetric_2x test_upward_24pct_is_only_warning test_span_check_direction_reversed; do
             echo "--- $t ---" | tee -a fom01-poc-output.log
-            sui move test --filter "$t" < /dev/null >> fom01-poc-output.log 2>&1 || {
+            sui move test "$t" < /dev/null >> fom01-poc-output.log 2>&1 || {
               echo "!! Test $t FAILED — see log"
               tail -40 fom01-poc-output.log
               exit 1
