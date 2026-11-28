@@ -48,6 +48,15 @@ jobs:
           cd navi-poc
           git checkout db60087a454c84279c285bbd29c8e0e2543e1c07
           git rev-parse --short HEAD
+          # The repo's oracle/Move.lock pins the testnet Sui framework to
+          # rev 563c1582, which no longer exists upstream (GitHub API: no
+          # such commit) — `sui move test` fails fetching it before any
+          # test runs (run #3). Delete the locks so dependencies re-resolve
+          # fresh from the manifests (branch pins + the CLI's bundled
+          # framework). Only dependency pins change; the audited oracle
+          # code is untouched.
+          find . -name Move.lock -delete
+          
 
       - name: Write PoC harness
         run: |
