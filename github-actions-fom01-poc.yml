@@ -1,0 +1,163 @@
+# GitHub Actions workflow — jalankan PoC F-OM-01 (NAVI) TANPA PC.
+#
+# Buat repo PUBLIK baru di GitHub (bisa dari HP lewat github.com),
+# upload file ini ke `.github/workflows/fom01-poc.yml`, dan Actions
+# langsung jalan otomatis. Gratis untuk repo publik.
+#
+# Yang dilakukan workflow ini (di runner GitHub, BUKAN di environment Muse):
+#   1. Install Sui CLI via suiup (jalur resmi Mysten Labs).
+#   2. Clone naviprotocol/navi-smart-contracts di commit yang diaudit: db60087.
+#   3. Tulis harness oracle_om01_test.move ke oracle/tests/oracle_pro/.
+#   4. Jalankan `sui move test` untuk 3 test F-OM-01 dan upload log-nya.
+#
+# Harapan: 3/3 PASS. Log lengkap ada di tab Actions > artifact "fom01-poc-log".
+# Hanya test lokal (`sui move test`) — tidak sentuh mainnet/testnet,
+# tidak ada transaksi, tidak ada wallet.
+#
+# Catatan: JANGAN ubah expected value kalau ada test FAIL — baca log-nya,
+# catat nilai aktualnya, dan kabari Muse.
+
+name: F-OM-01 PoC (NAVI oracle)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  fom01-poc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install Sui CLI via suiup
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/MystenLabs/suiup/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sui --version
+
+      - name: Clone NAVI repo at audited commit
+        run: |
+          git clone https://github.com/naviprotocol/navi-smart-contracts.git navi-poc
+          cd navi-poc
+          git checkout db60087a454c84279c285bbd29c8e0e2543e1c07
+          git rev-parse --short HEAD
+
+      - name: Write PoC harness
+        run: |
+          cat > navi-poc/oracle/tests/oracle_pro/oracle_om01_test.move << 'EOF'
+          // PoC for NAVI F-OM-01 — asymmetric calculate_amplitude (oracle).
+          //
+          // STATUS: NOT EXECUTED. Written 2026-11-28 from static analysis of
+          // naviprotocol/navi-smart-contracts commit db60087. Do NOT run in Muse's
+          // environment (cloned repo is execution-risk flagged there). Run on your own
+          // machine in a clean checkout of the repo at the audited commit:
+          //
+          //   cp oracle_om01_test.move <repo>/oracle/tests/oracle_pro/oracle_om01_test.move
+          //   cd <repo>/oracle && sui move test --filter test_amplitude_asymmetric_2x
+          //   cd <repo>/oracle && sui move test --filter test_upward_24pct_is_only_warning
+          //   cd <repo>/oracle && sui move test --filter test_span_check_direction_reversed
+          //
+          // Expected (if the bug is real): all 3 PASS — the asserts encode the buggy
+          // behaviour (5000 vs 10000 for the same 2x divergence; 24% upward pump only
+          // "warning" while the mirror 24% drop is "critical"; 24% pump passes the
+          // 20% span check). After a fix (amplitude relative to min(a,b)), test 1's
+          // `up != down` assert and test 2's warning assert should FAIL, i.e. the
+          // tests must be updated to the fixed expectations.
+          //
+          // Numbers below were computed by hand from the formula
+          //   amplitude = |a-b| * 10000 / a   (oracle_utils.move:51)
+          // and have NOT been run.
+
+          #[test_only]
+          module oracle::oracle_om01_test {
+              use oracle::oracle_utils;
+              use oracle::strategy;
+              use oracle::oracle_constants::{Self as constants};
+
+              // 1) Pure asymmetry: the same 2x divergence measures 10000 one way, 5000 the other.
+              #[test]
+              public fun test_amplitude_asymmetric_2x() {
+                  // primary UP 2x vs secondary
+                  let up = oracle_utils::calculate_amplitude(2_000000000, 1_000000000);
+                  assert!(up == 5000, 0);
+                  // primary DOWN to 1/2 vs secondary
+                  let down = oracle_utils::calculate_amplitude(1_000000000, 2_000000000);
+                  assert!(down == 10000, 0);
+                  assert!(up != down, 1); // BUG: one divergence, two measurements
+              }
+
+              // 2) With test-config thresholds (t1=1000, t2=2000): primary up 24%
+              //    is only "warning" (accepted as final price), while the mirror
+              //    24% drop is "critical". Symmetric size of both is 2400 > t2.
+              #[test]
+              public fun test_upward_24pct_is_only_warning() {
+                  // primary = 1_240000, secondary = 1_000000, timer not running (0)
+                  let sev = strategy::validate_price_difference(
+                      1_240000, 1_000000, 1000, 2000, 1000, 10_000, 0
+                  );
+                  assert!(sev == constants::level_warning(), 0); // accepted as final price
+                  // mirror: primary DOWN 24% (1_000000 vs 1_240000) -> critical
+                  let sev2 = strategy::validate_price_difference(
+                      1_000000, 1_240000, 1000, 2000, 1000, 10_000, 0
+                  );
+                  assert!(sev2 == constants::level_critical(), 0);
+              }
+
+              // 3) Span check — CORRECTED 2026-11-28 after executing the reduced
+              //    model: the call is calculate_amplitude(historical_price, price),
+              //    so the denominator is the OLD price. An upward 24% pump is
+              //    REJECTED (amplitude 2400 > 2000), while a downward move by the
+              //    same factor 1/1.24 PASSES (amplitude 1935 < 2000). The span check
+              //    is lenient on downward factor moves (unfair-liquidation
+              //    direction), strict on upward ones. (An earlier draft of this
+              //    test had the direction backwards; the reduced-model run caught it.)
+              #[test]
+              public fun test_span_check_direction_reversed() {
+                  let ok_up = strategy::validate_price_range_and_history(
+                      1_240000,        // new price (up 24%)
+                      10_000000,       // maximum_effective_price (loose)
+                      100000,          // minimum_effective_price
+                      2000,            // maximum_allowed_span_percentage (20%)
+                      1000,            // current_timestamp
+                      60_000,          // historical_price_ttl
+                      1_000000,        // historical_price
+                      999,             // historical_updated_time (within TTL)
+                  );
+                  assert!(!ok_up, 0); // REJECTED — 24% pump does not pass the span check
+                  let ok_down = strategy::validate_price_range_and_history(
+                      1_000000,        // new price (down by factor 1/1.24)
+                      10_000000,
+                      100000,
+                      2000,
+                      1000,
+                      60_000,
+                      1_240000,        // historical_price
+                      999,
+                  );
+                  assert!(ok_down, 1); // PASSES — same-factor drop slips through
+              }
+          }
+          EOF
+          wc -l navi-poc/oracle/tests/oracle_pro/oracle_om01_test.move
+
+      - name: Run the 3 F-OM-01 tests
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cd navi-poc/oracle
+          : > fom01-poc-output.log
+          for t in test_amplitude_asymmetric_2x test_upward_24pct_is_only_warning test_span_check_direction_reversed; do
+            echo "--- $t ---" | tee -a fom01-poc-output.log
+            sui move test --filter "$t" < /dev/null >> fom01-poc-output.log 2>&1 || {
+              echo "!! Test $t FAILED — see log"
+              tail -40 fom01-poc-output.log
+              exit 1
+            }
+          done
+          grep -E "Test result" fom01-poc-output.log || true
+
+      - name: Upload PoC log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fom01-poc-log
+          path: navi-poc/oracle/fom01-poc-output.log
